@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>手動ロード起動ランチャー</title>
+<style>
+  body { background: #111; color: #fff; font-family: sans-serif; text-align: center; padding-top: 80px; }
+  label { background: #28a745; padding: 18px 36px; border-radius: 8px; font-size: 20px; font-weight: bold; cursor: pointer; display: inline-block; }
+  label:hover { background: #218838; }
+  #picker { display: none; }
+</style>
+</head>
+<body>
+  <div id="ui">
+    <h2>ゲームフォルダを手動で読み込んで起動</h2>
+    <p>下のボタンを押して、<b>RPGツクールのフォルダ</b>を選んでください</p>
+    <label>📁 フォルダを選択して起動<input type="file" id="picker" webkitdirectory multiple></label>
+    <p id="status" style="color:#ff6b6b; margin-top:20px;"></p>
+  </div>
+
+<script>
+document.getElementById('picker').onchange = async (e) => {
+  const st = document.getElementById('status');
+  st.innerText = 'ファイルを読み込み中...';
+  const allFiles = Array.from(e.target.files);
+  const indexEntry = allFiles.find(f => f.name === 'index.html');
+  if (!indexEntry) {
+    st.innerText = 'エラー: 選んだフォルダの中に index.html が見つかりません！';
+    return;
+  }
+
+  const basePrefix = indexEntry.webkitRelativePath.slice(0, -'index.html'.length);
+  const blobUrls = {};
+  const cssEntries = [];
+
+  for (const f of allFiles) {
+    if (f.webkitRelativePath.startsWith(basePrefix)) {
+      const rel = f.webkitRelativePath.slice(basePrefix.length);
+      if (rel.toLowerCase().endsWith('.css')) {
+        cssEntries.push({ rel, file: f });
+      } else {
+        blobUrls[rel] = URL.createObjectURL(f);
+      }
+    }
+  }
+
+  window._BLOBS = blobUrls;
+  const resolveBlob = (u) => {
+    if (!u || typeof u !== 'string' || u.startsWith('blob:') || u.startsWith('data:')) return u;
+    const clean = decodeURIComponent(u).split('?')[0].split('#')[0].replace(/^(\.\.\/)+/, '').replace(/^\.\//, '');
+    if (window._BLOBS[clean]) return window._BLOBS[clean];
+    const hit = Object.keys(window._BLOBS).find(k => clean.endsWith('/' + k) || clean === k || k.endsWith('/' + clean));
+    return hit ? window._BLOBS[hit] : u;
+  };
+
+  // CSS内の url(...) を対応するフォントや画像の Blob URL に書き換えてから Blob 化
+  for (const { rel, file } of cssEntries) {
+    const cssText = await file.text();
+    const baseDir = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/') + 1) : '';
+    const rewrittenCss = cssText.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, (match, quote, rawUrl) => {
+      const trimmed = rawUrl.trim();
+      if (!trimmed || trimmed.startsWith('data:') || trimmed.startsWith('blob:') || /^https?:\/\//i.test(trimmed)) {
+        return match;
+      }
+      const resolved = resolveBlob(baseDir + trimmed) !== (baseDir + trimmed)
+        ? resolveBlob(baseDir + trimmed)
+        : resolveBlob(trimmed);
+      return `url("${resolved}")`;
+    });
+    blobUrls[rel] = URL.createObjectURL(new Blob([rewrittenCss], { type: 'text/css' }));
+  }
+
+  // XHR（JSON・音声データ等）の転送
+  const oOpen = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function(m, u) {
+    return oOpen.call(this, m, resolveBlob(u));
+  };
+
+  // fetch() 通信の転送
+  const oFetch = window.fetch;
+  window.fetch = function(input, init) {
+    if (typeof input === 'string') {
+      return oFetch.call(this, resolveBlob(input), init);
+    } else if (input instanceof Request) {
+      return oFetch.call(this, new Request(resolveBlob(input.url), input), init);
+    }
+    return oFetch.call(this, input, init);
+  };
+
+  // 画像・動的スクリプト・音声・動画のsrc代入をすべて転送
+  for (const Proto of [HTMLImageElement.prototype, HTMLScriptElement.prototype, HTMLAudioElement.prototype, HTMLVideoElement.prototype]) {
+    const desc = Object.getOwnPropertyDescriptor(Proto, 'src');
+    if (desc && desc.set) {
+      Object.defineProperty(Proto, 'src', {
+        set: function(v) { desc.set.call(this, resolveBlob(v)); },
+        get: desc.get
+      });
+    }
+  }
+
+  // 動的CSS（<link href="...">）の転送
+  const linkDesc = Object.getOwnPropertyDescriptor(HTMLLinkElement.prototype, 'href');
+  if (linkDesc && linkDesc.set) {
+    Object.defineProperty(HTMLLinkElement.prototype, 'href', {
+      set: function(v) { linkDesc.set.call(this, resolveBlob(v)); },
+      get: linkDesc.get
+    });
+  }
+
+  document.getElementById('ui').remove();
+  document.body.style.backgroundColor = 'black';
+  document.body.style.margin = '0';
+
+  const htmlText = await indexEntry.text();
+  const doc = new DOMParser().parseFromString(htmlText, 'text/html');
+  document.title = doc.title || 'Game';
+
+  for (const link of doc.querySelectorAll('link[rel="stylesheet"]')) {
+    const href = link.getAttribute('href');
+    const resolvedHref = resolveBlob(href);
+    if (resolvedHref) {
+      const l = document.createElement('link');
+      l.rel = 'stylesheet';
+      l.href = resolvedHref;
+      document.head.appendChild(l);
+    }
+  }
+  for (const s of doc.querySelectorAll('script')) {
+    const src = s.getAttribute('src');
+    const resolvedSrc = resolveBlob(src);
+    if (resolvedSrc && src) {
+      await new Promise((resolve) => {
+        const el = document.createElement('script');
+        el.src = resolvedSrc;
+        el.onload = resolve;
+        el.onerror = resolve;
+        document.body.appendChild(el);
+      });
+    }
+  }
+  window.dispatchEvent(new Event('load'));
+};
+</script>
+</body>
+</html>
+
