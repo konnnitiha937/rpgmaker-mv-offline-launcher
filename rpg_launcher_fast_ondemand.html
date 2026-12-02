@@ -1,44 +1,129 @@
 <!DOCTYPE html>
-<html>
+<html lang="ja">
 <head>
 <meta charset="UTF-8">
-<title>手動ロード起動ランチャー（高速オンデマンド版）</title>
+<title>手動ロード起動ランチャー v4.2（完全動作・音楽復活版）</title>
 <style>
-  body { background: #111; color: #fff; font-family: sans-serif; text-align: center; padding-top: 80px; }
-  label { background: #28a745; padding: 18px 36px; border-radius: 8px; font-size: 20px; font-weight: bold; cursor: pointer; display: inline-block; transition: 0.2s; }
-  label:hover { background: #218838; }
+  body {
+    background: linear-gradient(135deg, #0d1117 0%, #161b22 100%);
+    color: #e6edf3;
+    font-family: 'Segoe UI', Meiryo, sans-serif;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    min-height: 100vh;
+    margin: 0;
+  }
+  .card {
+    background: #1f242c;
+    border: 1px solid #30363d;
+    border-radius: 16px;
+    padding: 40px 48px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+    text-align: center;
+    max-width: 520px;
+    width: 90%;
+  }
+  .badge {
+    display: inline-block;
+    background: #238636;
+    color: #fff;
+    font-size: 12px;
+    font-weight: bold;
+    padding: 4px 12px;
+    border-radius: 20px;
+    margin-bottom: 12px;
+    letter-spacing: 0.5px;
+  }
+  h2 {
+    margin: 0 0 12px;
+    font-size: 22px;
+    color: #ffffff;
+  }
+  p.desc {
+    color: #8b949e;
+    font-size: 14px;
+    line-height: 1.6;
+    margin-bottom: 28px;
+  }
+  label.btn {
+    background: linear-gradient(90deg, #238636, #2ea043);
+    color: #ffffff;
+    padding: 16px 32px;
+    border-radius: 10px;
+    font-size: 18px;
+    font-weight: bold;
+    cursor: pointer;
+    display: inline-block;
+    transition: transform 0.15s, box-shadow 0.15s;
+    box-shadow: 0 4px 14px rgba(46, 160, 67, 0.35);
+  }
+  label.btn:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 6px 20px rgba(46, 160, 67, 0.5);
+  }
   #picker { display: none; }
+  #status {
+    margin-top: 20px;
+    font-size: 14px;
+    min-height: 20px;
+    color: #58a6ff;
+  }
 </style>
 </head>
 <body>
-  <div id="ui">
-    <h2>ゲームフォルダを手動で読み込んで起動</h2>
-    <p>下のボタンを押して、<b>RPGツクールのフォルダ</b>を選んでください</p>
-    <label>📁 フォルダを選択して起動<input type="file" id="picker" webkitdirectory multiple></label>
-    <p id="status" style="color:#ff6b6b; margin-top:20px;"></p>
+  <div id="ui" class="card">
+    <div class="badge">VERSION 4.2 / COMPLETE EDITION</div>
+    <h2>RPGツクール オフライン起動ランチャー</h2>
+    <p class="desc">
+      ダウンロードしたゲームのフォルダ（<b>index.html</b> を含むフォルダ）を選択してください。<br>
+      TRPパーティクル完全ガード・正規Oggデコーダ有効化に対応しています。
+    </p>
+    <label class="btn">📂 フォルダを選択して起動<input type="file" id="picker" webkitdirectory multiple></label>
+    <div id="status"></div>
   </div>
 
 <script>
+// ブラウザの自動再生ブロック解除フック
+(function() {
+  const OrigAudioContext = window.AudioContext || window.webkitAudioContext;
+  if (OrigAudioContext) {
+    const contexts = [];
+    window.AudioContext = window.webkitAudioContext = function(...args) {
+      const ctx = new OrigAudioContext(...args);
+      contexts.push(ctx);
+      return ctx;
+    };
+    window.AudioContext.prototype = OrigAudioContext.prototype;
+    const resumeAll = () => {
+      contexts.forEach(ctx => {
+        if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+      });
+    };
+    ['click', 'touchstart', 'keydown'].forEach(ev => {
+      window.addEventListener(ev, resumeAll, { passive: true });
+    });
+  }
+})();
+
 document.getElementById('picker').onchange = async (e) => {
   const st = document.getElementById('status');
-  st.style.color = '#4dabf7';
+  st.style.color = '#58a6ff';
   st.innerText = 'インデックスを作成中...';
 
   const allFiles = Array.from(e.target.files);
-  const indexEntry = allFiles.find(f => f.name === 'index.html');
+  const indexEntry = allFiles.find(f => f.name.toLowerCase() === 'index.html');
   if (!indexEntry) {
-    st.style.color = '#ff6b6b';
+    st.style.color = '#ff7b72';
     st.innerText = 'エラー: 選んだフォルダの中に index.html が見つかりません！';
     return;
   }
 
-  const basePrefix = indexEntry.webkitRelativePath.slice(0, -'index.html'.length);
-  
-  // Fileオブジェクトを保持するMap（ここではまだBlob URLを作らない）
+  const htmlText = await indexEntry.text();
+  const basePrefix = indexEntry.webkitRelativePath.slice(0, -indexEntry.name.length);
   const fileMap = new Map();
-  // 既に生成済みのBlob URLをキャッシュするMap
+  const lowerFileMap = new Map();
   const blobCache = new Map();
-  // パス解決の結果をキャッシュするMap（検索高速化）
   const pathCache = new Map();
   const cssEntries = [];
 
@@ -49,11 +134,39 @@ document.getElementById('picker').onchange = async (e) => {
         cssEntries.push({ rel, file: f });
       } else {
         fileMap.set(rel, f);
+        lowerFileMap.set(rel.toLowerCase(), rel);
       }
     }
   }
 
-  // 必要な瞬間だけBlob URLを生成して返す関数
+  // TRP_Particle用のJSONをフォルダから読み取り、null上書きを完全にブロックする
+  const protectGlobalJson = async (targetName, globalVarName) => {
+    for (const [lowerK, actualK] of lowerFileMap.entries()) {
+      if (lowerK.endsWith('/' + targetName.toLowerCase()) || lowerK === targetName.toLowerCase()) {
+        try {
+          const txt = await fileMap.get(actualK).text();
+          let storedData = JSON.parse(txt);
+          Object.defineProperty(window, globalVarName, {
+            configurable: true,
+            get: () => storedData,
+            set: (val) => {
+              if (val !== null && val !== undefined) {
+                storedData = val;
+              }
+            }
+          });
+          console.log('[Launcher] 完全ガード注入成功:', actualK, '->', globalVarName);
+          return true;
+        } catch (err) {
+          console.warn('[Launcher] JSONパース失敗:', actualK, err);
+        }
+      }
+    }
+    return false;
+  };
+  await protectGlobalJson('TrpParticles.json', '$dataTrpParticles');
+  await protectGlobalJson('TrpParticleGroups.json', '$dataTrpParticleGroups');
+
   const getOrCreateBlob = (rel) => {
     if (blobCache.has(rel)) return blobCache.get(rel);
     const file = fileMap.get(rel);
@@ -62,39 +175,75 @@ document.getElementById('picker').onchange = async (e) => {
     blobCache.set(rel, url);
     return url;
   };
+  const indexBlobUrl = getOrCreateBlob(indexEntry.name) || URL.createObjectURL(indexEntry);
+  const currentUrlNoHash = window.location.href.split('#')[0].split('?')[0];
+  const currentFileName = currentUrlNoHash.slice(currentUrlNoHash.lastIndexOf('/') + 1);
+  const currentDirUrl = currentUrlNoHash.slice(0, currentUrlNoHash.lastIndexOf('/') + 1);
+
+  const isSelfUrl = (u) => {
+    if (u === '' || u === '.' || u === './') return true;
+    if (!u || typeof u !== 'string') return false;
+    try {
+      const abs = new URL(u, window.location.href).href.split('#')[0].split('?')[0];
+      return abs === currentUrlNoHash || abs.endsWith('/' + currentFileName);
+    } catch {
+      const noQuery = u.split('#')[0].split('?')[0];
+      return noQuery === currentUrlNoHash || noQuery === currentFileName || noQuery.endsWith('/' + currentFileName);
+    }
+  };
+
+  const dummyScriptBlob = URL.createObjectURL(new Blob(['/* bypassed */'], { type: 'application/javascript' }));
+  const dummyJsonBlob = URL.createObjectURL(new Blob(['{}'], { type: 'application/json' }));
 
   const resolveBlob = (u) => {
+    if (u === '' || u === '.' || u === './' || isSelfUrl(u)) {
+      return indexBlobUrl;
+    }
     if (!u || typeof u !== 'string' || u.startsWith('blob:') || u.startsWith('data:') || /^https?:\/\//i.test(u)) {
       return u;
     }
     if (pathCache.has(u)) return pathCache.get(u);
 
-    let clean;
-    try {
-      clean = decodeURIComponent(u);
-    } catch {
-      clean = u;
+    let clean = u;
+    if (clean.startsWith(currentDirUrl)) {
+      clean = clean.slice(currentDirUrl.length);
     }
-    clean = clean.split('?')[0].split('#')[0].replace(/^(\.\.\/)+/, '').replace(/^\.\//, '');
+    try {
+      clean = decodeURIComponent(clean);
+    } catch {}
+    clean = clean.split('?')[0].split('#')[0].replace(/\\/g, '/').replace(/^(\.\.\/)+/, '').replace(/^\.\//, '');
 
-    // 1. 完全一致チェック（最速）
+    if (clean === '' || clean === currentFileName) {
+      pathCache.set(u, indexBlobUrl);
+      return indexBlobUrl;
+    }
+
+    const lowerClean = clean.toLowerCase();
+
+    // 1. まずフォルダ内の実ファイルを最優先で探す（本物のstbvorbis等があれば必ずそちらを使う）
     if (fileMap.has(clean) || blobCache.has(clean)) {
       const res = getOrCreateBlob(clean);
       pathCache.set(u, res);
       return res;
     }
+    if (lowerFileMap.has(lowerClean)) {
+      const actualKey = lowerFileMap.get(lowerClean);
+      const res = getOrCreateBlob(actualKey);
+      pathCache.set(u, res);
+      return res;
+    }
 
-    // 2. 部分一致フォールバック
     let matchedKey = null;
-    for (const k of fileMap.keys()) {
-      if (clean.endsWith('/' + k) || k.endsWith('/' + clean)) {
-        matchedKey = k;
+    for (const [lowerK, actualK] of lowerFileMap.entries()) {
+      if (lowerClean.endsWith('/' + lowerK) || lowerK.endsWith('/' + lowerClean)) {
+        matchedKey = actualK;
         break;
       }
     }
     if (!matchedKey) {
       for (const k of blobCache.keys()) {
-        if (clean.endsWith('/' + k) || k.endsWith('/' + clean)) {
+        const lowerK = k.toLowerCase();
+        if (lowerClean.endsWith('/' + lowerK) || lowerK.endsWith('/' + lowerClean)) {
           matchedKey = k;
           break;
         }
@@ -107,11 +256,21 @@ document.getElementById('picker').onchange = async (e) => {
       return res;
     }
 
+    // 2. 実ファイルが存在しない場合のみフォールバック（他のゲームへの互換性維持）
+    if (lowerClean.endsWith('stbvorbis_stream.js')) {
+      pathCache.set(u, dummyScriptBlob);
+      return dummyScriptBlob;
+    }
+
+    if (lowerClean.endsWith('.json') && !lowerClean.includes('system.json') && !lowerClean.includes('map')) {
+      pathCache.set(u, dummyJsonBlob);
+      return dummyJsonBlob;
+    }
+
     pathCache.set(u, u);
     return u;
   };
 
-  // CSSは数が少ないので起動時にフォント等のパスを解決してBlob化
   for (const { rel, file } of cssEntries) {
     const cssText = await file.text();
     const baseDir = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/') + 1) : '';
@@ -130,15 +289,44 @@ document.getElementById('picker').onchange = async (e) => {
     blobCache.set(rel, cssBlobUrl);
   }
 
-  // XHR（JSON・音声データ等）の転送
   const oOpen = XMLHttpRequest.prototype.open;
+  const xhrStatusDesc = Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, 'status');
+  const xhrStatusTextDesc = Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, 'statusText');
+
   XMLHttpRequest.prototype.open = function(m, u, ...rest) {
-    return oOpen.call(this, m, resolveBlob(u), ...rest);
+    const resolved = resolveBlob(u);
+    if (typeof resolved === 'string' && resolved.startsWith('blob:')) {
+      if (xhrStatusDesc && xhrStatusDesc.get) {
+        Object.defineProperty(this, 'status', {
+          configurable: true,
+          get: function() {
+            const s = xhrStatusDesc.get.call(this);
+            return (this.readyState >= 2 && s === 0) ? 200 : s;
+          }
+        });
+      }
+      if (xhrStatusTextDesc && xhrStatusTextDesc.get) {
+        Object.defineProperty(this, 'statusText', {
+          configurable: true,
+          get: function() {
+            const st = xhrStatusTextDesc.get.call(this);
+            return (this.readyState >= 2 && !st) ? 'OK' : st;
+          }
+        });
+      }
+    }
+    return oOpen.call(this, m, resolved, ...rest);
   };
 
-  // fetch() 通信の転送
   const oFetch = window.fetch;
   window.fetch = function(input, init) {
+    const urlStr = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+    if (isSelfUrl(urlStr)) {
+      return Promise.resolve(new Response(htmlText, {
+        status: 200,
+        headers: { 'Content-Type': 'text/html; charset=utf-8' }
+      }));
+    }
     if (typeof input === 'string') {
       return oFetch.call(this, resolveBlob(input), init);
     } else if (input instanceof Request) {
@@ -147,8 +335,7 @@ document.getElementById('picker').onchange = async (e) => {
     return oFetch.call(this, input, init);
   };
 
-  // 画像・動的スクリプト・音声・動画のsrc代入をすべて転送
-  for (const Proto of [HTMLImageElement.prototype, HTMLScriptElement.prototype, HTMLAudioElement.prototype, HTMLVideoElement.prototype]) {
+  for (const Proto of [HTMLImageElement.prototype, HTMLAudioElement.prototype, HTMLVideoElement.prototype]) {
     const desc = Object.getOwnPropertyDescriptor(Proto, 'src');
     if (desc && desc.set) {
       Object.defineProperty(Proto, 'src', {
@@ -158,7 +345,33 @@ document.getElementById('picker').onchange = async (e) => {
     }
   }
 
-  // 動的CSS（<link href="...">）の転送
+  const scriptSrcDesc = Object.getOwnPropertyDescriptor(HTMLScriptElement.prototype, 'src');
+  const scriptGetAttr = HTMLScriptElement.prototype.getAttribute;
+  if (scriptSrcDesc && scriptSrcDesc.set) {
+    Object.defineProperty(HTMLScriptElement.prototype, 'src', {
+      set: function(v) {
+        this._origSrc = v;
+        scriptSrcDesc.set.call(this, resolveBlob(v));
+      },
+      get: function() {
+        if (this._origSrc) {
+          try {
+            return new URL(this._origSrc, window.location.href).href;
+          } catch {
+            return this._origSrc;
+          }
+        }
+        return scriptSrcDesc.get.call(this);
+      }
+    });
+    HTMLScriptElement.prototype.getAttribute = function(name) {
+      if (name && name.toLowerCase() === 'src' && this._origSrc) {
+        return this._origSrc;
+      }
+      return scriptGetAttr.call(this, name);
+    };
+  }
+
   const linkDesc = Object.getOwnPropertyDescriptor(HTMLLinkElement.prototype, 'href');
   if (linkDesc && linkDesc.set) {
     Object.defineProperty(HTMLLinkElement.prototype, 'href', {
@@ -167,15 +380,24 @@ document.getElementById('picker').onchange = async (e) => {
     });
   }
 
+  if (typeof window.Scene_Warehouse === 'undefined') {
+    window.Scene_Warehouse = function() {
+      this.initialize.apply(this, arguments);
+    };
+    window.Scene_Warehouse.prototype = Object.create(Object.prototype);
+    window.Scene_Warehouse.prototype.constructor = window.Scene_Warehouse;
+  }
+
   document.getElementById('ui').remove();
   document.body.style.backgroundColor = 'black';
   document.body.style.margin = '0';
+  document.body.style.display = 'block';
+  document.body.style.minHeight = 'auto';
 
-  const htmlText = await indexEntry.text();
-  const doc = new DOMParser().parseFromString(htmlText, 'text/html');
-  document.title = doc.title || 'Game';
+  const htmlTextParsed = new DOMParser().parseFromString(htmlText, 'text/html');
+  document.title = htmlTextParsed.title || 'Game';
 
-  for (const link of doc.querySelectorAll('link[rel="stylesheet"]')) {
+  for (const link of htmlTextParsed.querySelectorAll('link[rel="stylesheet"]')) {
     const href = link.getAttribute('href');
     const resolvedHref = resolveBlob(href);
     if (resolvedHref) {
@@ -186,19 +408,17 @@ document.getElementById('picker').onchange = async (e) => {
     }
   }
 
-  for (const s of doc.querySelectorAll('script')) {
+  for (const s of htmlTextParsed.querySelectorAll('script')) {
     const src = s.getAttribute('src');
     if (src) {
-      const resolvedSrc = resolveBlob(src);
       await new Promise((resolve) => {
         const el = document.createElement('script');
-        el.src = resolvedSrc;
+        el.src = src;
         el.onload = resolve;
         el.onerror = resolve;
         document.body.appendChild(el);
       });
     } else if (s.textContent.trim()) {
-      // インラインスクリプトがある場合の対応
       const el = document.createElement('script');
       el.textContent = s.textContent;
       document.body.appendChild(el);
